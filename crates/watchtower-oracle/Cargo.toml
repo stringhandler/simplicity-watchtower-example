@@ -1,0 +1,23 @@
+[package]
+name = "watchtower-oracle"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "Oracle price attestations for the watchtower: verifying them, the certificates that vouch for oracle keys, and sources that poll for them"
+
+[features]
+default = ["http"]
+# The HTTP polling source. An indexer that receives attestations its own way can drop it.
+http = ["dep:ureq"]
+
+[dependencies]
+elements.workspace = true
+anyhow.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing = "0.1"
+ureq = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,19 @@
+[package]
+name = "watchtower-core"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "The sans-IO watchtower engine and watch extensions"
+
+[dependencies]
+watchtower-announce.workspace = true
+watchtower-oracle.workspace = true
+elements = { workspace = true, features = ["serde"] }
+anyhow.workspace = true
+hex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+jsonschema = { version = "0.61", default-features = false }
+tempfile = "3"

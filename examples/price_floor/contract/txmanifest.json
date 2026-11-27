@@ -1,0 +1,653 @@
+{
+  "$comment": "price_floor: the smallest contract with a challenge window, for trying the watchtower. Only L-BTC: no NFTs, factory or second asset.",
+  "manifest_version": "0.3.1",
+  "protocol": "price-floor",
+  "description": "price_floor: a vault of L-BTC that pays a beneficiary once BTC/USD falls below a floor. Anyone may Claim it with a certified attestation below the floor; anyone may Cancel the claim with a newer one at or above it; after WINDOW_BLOCKS, anyone may Payout to the beneficiary. Each claim announces itself (output 1) and the vault's terms (outputs 2 and 3), so a watchtower that was never told about the vault can watch it, and pays the vault's watchtower (output 4).",
+  "chain": "liquid",
+  "requires": [
+    "simplicity"
+  ],
+  "simplicity_hl": {
+    "version": "0.7.1"
+  },
+  "utxo_types": {
+    "price_floor_vault": {
+      "description": "The locked vault: AMOUNT of L-BTC, its storage leaf all zero.",
+      "script": {
+        "type": "simplicity",
+        "source": "./price_floor.simf",
+        "source_hash": "sha256:67af0174baa57d99c04f21e931b60e5a0263cdf01b88947c5f3f0ff65a4af71c",
+        "compile_params": {
+          "FLOOR_PRICE": "FLOOR_PRICE",
+          "AMOUNT": "AMOUNT",
+          "BENEFICIARY_SCRIPT_HASH": "BENEFICIARY_SCRIPT_HASH",
+          "ROOT_KEY": "ROOT_KEY",
+          "MAX_FUTURE_SECONDS": "MAX_FUTURE_SECONDS",
+          "WINDOW_BLOCKS": "WINDOW_BLOCKS",
+          "WATCHTOWER_SCRIPT_HASH": "WATCHTOWER_SCRIPT_HASH",
+          "WATCHTOWER_FEE": "WATCHTOWER_FEE",
+          "FEE_ASSET_ID": "FEE_ASSET_ID"
+        },
+        "extra_leaves": [
+          {
+            "type": "tapdata",
+            "payload": [
+              "0x0000000000000000000000000000000000000000000000000000000000000000"
+            ]
+          }
+        ]
+      },
+      "asset": "lbtc"
+    },
+    "price_floor_claimed": {
+      "description": "A claimed vault, open to cancel. Its storage leaf records the claim: CLAIM_TIMESTAMP || CLAIM_PRICE || 0 || 1, 8 bytes big-endian each, so every claim is a different address. Closed scope: its params are its whole address interface, and the compile params default to their instance fields.",
+      "script": {
+        "type": "simplicity",
+        "source": "./price_floor.simf",
+        "source_hash": "sha256:67af0174baa57d99c04f21e931b60e5a0263cdf01b88947c5f3f0ff65a4af71c",
+        "compile_params": {
+          "FLOOR_PRICE": "FLOOR_PRICE",
+          "AMOUNT": "AMOUNT",
+          "BENEFICIARY_SCRIPT_HASH": "BENEFICIARY_SCRIPT_HASH",
+          "ROOT_KEY": "ROOT_KEY",
+          "MAX_FUTURE_SECONDS": "MAX_FUTURE_SECONDS",
+          "WINDOW_BLOCKS": "WINDOW_BLOCKS",
+          "WATCHTOWER_SCRIPT_HASH": "WATCHTOWER_SCRIPT_HASH",
+          "WATCHTOWER_FEE": "WATCHTOWER_FEE",
+          "FEE_ASSET_ID": "FEE_ASSET_ID"
+        },
+        "extra_leaves": [
+          {
+            "type": "tapdata",
+            "payload": [
+              {
+                "value": "params.CLAIM_TIMESTAMP",
+                "type": "u64",
+                "endian": "be"
+              },
+              {
+                "value": "params.CLAIM_PRICE",
+                "type": "u64",
+                "endian": "be"
+              },
+              "0x0000000000000000",
+              "0x0000000000000001"
+            ]
+          }
+        ]
+      },
+      "asset": "lbtc",
+      "params": {
+        "CLAIM_TIMESTAMP": {
+          "type": "u64",
+          "description": "The claim's attestation timestamp. In the storage leaf, and announced."
+        },
+        "CLAIM_PRICE": {
+          "type": "u64",
+          "description": "The claim's attestation price, US cents. In the storage leaf, and announced."
+        },
+        "FLOOR_PRICE": {
+          "type": "u64",
+          "default": "instance.FLOOR_PRICE"
+        },
+        "AMOUNT": {
+          "type": "u64",
+          "default": "instance.AMOUNT"
+        },
+        "BENEFICIARY_SCRIPT_HASH": {
+          "type": "bytes32",
+          "default": "instance.BENEFICIARY_SCRIPT_HASH"
+        },
+        "ROOT_KEY": {
+          "type": "pubkey",
+          "default": "instance.ROOT_KEY"
+        },
+        "MAX_FUTURE_SECONDS": {
+          "type": "u32",
+          "default": "instance.MAX_FUTURE_SECONDS"
+        },
+        "WINDOW_BLOCKS": {
+          "type": "u16",
+          "default": "instance.WINDOW_BLOCKS"
+        },
+        "WATCHTOWER_SCRIPT_HASH": {
+          "type": "bytes32",
+          "default": "instance.WATCHTOWER_SCRIPT_HASH"
+        },
+        "WATCHTOWER_FEE": {
+          "type": "u64",
+          "default": "instance.WATCHTOWER_FEE"
+        },
+        "FEE_ASSET_ID": {
+          "type": "liquid.asset_id",
+          "default": "instance.FEE_ASSET_ID"
+        }
+      }
+    }
+  },
+  "contract_templates": {
+    "price_floor": {
+      "description": "One vault per instance: created by Lock, then claimed, cancelled and paid out.",
+      "fields": {
+        "FLOOR_PRICE": {
+          "type": "u64",
+          "description": "The floor, in US cents per BTC. A claim needs an attestation below it; a cancel, one at or above it."
+        },
+        "AMOUNT": {
+          "type": "u64",
+          "description": "L-BTC in the vault, in sat. The vault holds exactly this, explicit."
+        },
+        "BENEFICIARY_SCRIPT_HASH": {
+          "type": "bytes32",
+          "description": "sha256 of the beneficiary's scriptPubKey: where Payout sends the vault. Must hash BENEFICIARY_ADDRESS's script (`watchtower script-hash <address>` prints it)."
+        },
+        "ROOT_KEY": {
+          "type": "pubkey",
+          "description": "The x-only BIP-340 root key the vault trusts for oracle keys: it certifies an oracle key, or a delegate that certifies one, in the oracle key certificates v1 format."
+        },
+        "MAX_FUTURE_SECONDS": {
+          "type": "u32",
+          "description": "How far past the chain's median time a claim's attestation may be dated, in seconds."
+        },
+        "WINDOW_BLOCKS": {
+          "type": "u16",
+          "description": "Blocks a claim stays open to cancel before it can be paid out. Liquid makes a block a minute."
+        },
+        "WATCHTOWER_SCRIPT_HASH": {
+          "type": "bytes32",
+          "description": "sha256 of the watchtower's fee scriptPubKey. Every claim must pay it WATCHTOWER_FEE. Must hash WATCHTOWER_ADDRESS's script (`watchtower script-hash <address>` prints it)."
+        },
+        "WATCHTOWER_FEE": {
+          "type": "u64",
+          "description": "Minimum L-BTC a claim pays the watchtower, in sat. It funds the watchtower's cancel."
+        },
+        "FEE_ASSET_ID": {
+          "type": "liquid.asset_id",
+          "description": "L-BTC on this network: the vault's asset and the fee's. A param because jet::lbtc_asset() returns mainnet L-BTC on every network."
+        },
+        "BENEFICIARY_ADDRESS": {
+          "type": "string",
+          "description": "The beneficiary's address. Not a compile param: the covenant checks BENEFICIARY_SCRIPT_HASH."
+        },
+        "WATCHTOWER_ADDRESS": {
+          "type": "string",
+          "description": "The watchtower's fee address for this vault, which every claim pays. Not a compile param: the covenant checks WATCHTOWER_SCRIPT_HASH."
+        }
+      },
+      "actions": {
+        "Lock": {
+          "description": "Lock AMOUNT of L-BTC in a new vault, and write the instance file.",
+          "intent": "lock {params.AMOUNT} sat until BTC/USD falls below {params.FLOOR_PRICE} cents",
+          "params": {
+            "FLOOR_PRICE": {
+              "type": "u64",
+              "description": "The floor, in US cents per BTC. A claim needs an attestation below it; a cancel, one at or above it."
+            },
+            "AMOUNT": {
+              "type": "u64",
+              "description": "L-BTC in the vault, in sat. The vault holds exactly this, explicit."
+            },
+            "BENEFICIARY_SCRIPT_HASH": {
+              "type": "bytes32",
+              "description": "sha256 of the beneficiary's scriptPubKey: where Payout sends the vault. Must hash BENEFICIARY_ADDRESS's script (`watchtower script-hash <address>` prints it)."
+            },
+            "ROOT_KEY": {
+              "type": "pubkey",
+              "description": "The x-only BIP-340 root key the vault trusts for oracle keys. The default is the oracle specifications' public test root key, which the test oracle signs certificates with: testnet only.",
+              "default": "02690003b8eb4acc4d85df482b63a0e84e065927f77b38043df17ef1561bfad4"
+            },
+            "MAX_FUTURE_SECONDS": {
+              "type": "u32",
+              "description": "How far past the chain's median time a claim's attestation may be dated, in seconds. Liquid's median time runs about 5 to 6 minutes behind the clock, so 300 lets a fresh attestation be used within about a minute.",
+              "default": "300"
+            },
+            "WINDOW_BLOCKS": {
+              "type": "u16",
+              "description": "Blocks a claim stays open to cancel before it can be paid out. Liquid makes a block a minute. Six leaves the watchtower two blocks of slack at a 5-second poll.",
+              "default": "6"
+            },
+            "WATCHTOWER_SCRIPT_HASH": {
+              "type": "bytes32",
+              "description": "sha256 of the watchtower's fee scriptPubKey. Every claim must pay it WATCHTOWER_FEE. Must hash WATCHTOWER_ADDRESS's script (`watchtower script-hash <address>` prints it)."
+            },
+            "WATCHTOWER_FEE": {
+              "type": "u64",
+              "description": "Minimum L-BTC a claim pays the watchtower, in sat. It funds the watchtower's cancel.",
+              "default": "1000"
+            },
+            "FEE_ASSET_ID": {
+              "type": "liquid.asset_id",
+              "description": "L-BTC on this network: the vault's asset and the fee's. A param because jet::lbtc_asset() returns mainnet L-BTC on every network. The default is Liquid testnet's.",
+              "default": "144c654344aa716d6f3abcc1ca90e5641e4e2a7f633bc09fe3baf64585819a49"
+            },
+            "BENEFICIARY_ADDRESS": {
+              "type": "string",
+              "description": "The beneficiary's address. Not a compile param: the covenant checks BENEFICIARY_SCRIPT_HASH."
+            },
+            "WATCHTOWER_ADDRESS": {
+              "type": "string",
+              "description": "The watchtower's fee address for this vault, which every claim pays. Not a compile param: the covenant checks WATCHTOWER_SCRIPT_HASH."
+            }
+          },
+          "inputs": [
+            {
+              "id": "funding_input",
+              "description": "Wallet L-BTC funding the vault and the network fee.",
+              "utxo_source": "wallet",
+              "asset": "lbtc",
+              "amount_sat": {
+                "min_amount": "params.AMOUNT"
+              }
+            }
+          ],
+          "outputs": [
+            {
+              "id": "vault_out",
+              "description": "Output 0: the locked vault.",
+              "destination": {
+                "utxo_type": "price_floor_vault"
+              },
+              "asset": "lbtc",
+              "amount_sat": "params.AMOUNT",
+              "confidential": false,
+              "required_index": 0
+            },
+            {
+              "id": "fee_change",
+              "description": "L-BTC change back to you.",
+              "destination": "change",
+              "asset": "lbtc",
+              "optional": true
+            }
+          ],
+          "create_instance": {
+            "fields": {
+              "FLOOR_PRICE": "$params.FLOOR_PRICE",
+              "AMOUNT": "$params.AMOUNT",
+              "BENEFICIARY_SCRIPT_HASH": "$params.BENEFICIARY_SCRIPT_HASH",
+              "ROOT_KEY": "$params.ROOT_KEY",
+              "MAX_FUTURE_SECONDS": "$params.MAX_FUTURE_SECONDS",
+              "WINDOW_BLOCKS": "$params.WINDOW_BLOCKS",
+              "WATCHTOWER_SCRIPT_HASH": "$params.WATCHTOWER_SCRIPT_HASH",
+              "WATCHTOWER_FEE": "$params.WATCHTOWER_FEE",
+              "FEE_ASSET_ID": "$params.FEE_ASSET_ID",
+              "BENEFICIARY_ADDRESS": "$params.BENEFICIARY_ADDRESS",
+              "WATCHTOWER_ADDRESS": "$params.WATCHTOWER_ADDRESS"
+            }
+          }
+        },
+        "Claim": {
+          "$comment": "Sign the attestation and its chain with the test oracle page, https://stringhandler.github.io/simplicity-test-oracle/, which writes ATTESTATION and CHAIN; CLAIM_PRICE and CLAIM_TIMESTAMP are the attestation's value and time. The lock time proves the attestation isn't dated more than MAX_FUTURE_SECONDS ahead of the chain: until the chain's median time passes it, the node refuses the transaction as non-final.",
+          "description": "Claim the vault with a certified attestation priced below FLOOR_PRICE. Opens the challenge window. Output 1 announces the claim, outputs 2 and 3 announce the vault's terms, and output 4 pays the vault's watchtower.",
+          "intent": "claim the vault at {params.CLAIM_PRICE} cents per BTC",
+          "params": {
+            "ATTESTATION": {
+              "type": "string",
+              "description": "The claim's attestation, in the oracle attestation format v1, as the SimplicityHL tuple (value, time, info, signature). Its feed is BTC/USD:2 and its nonce zero."
+            },
+            "CHAIN": {
+              "type": "string",
+              "description": "The certificates that let its key sign, as SimplicityHL: Left(certificate) for one from ROOT_KEY, or Right((delegate's, oracle's)) for two. Each certificate is (subject, feed id, valid from, valid until, signature)."
+            },
+            "CLAIM_PRICE": {
+              "type": "u64",
+              "description": "The attestation's price, in US cents per BTC."
+            },
+            "CLAIM_TIMESTAMP": {
+              "type": "u64",
+              "description": "The attestation's time."
+            }
+          },
+          "lock_time": {
+            "time": "params.CLAIM_TIMESTAMP - instance.MAX_FUTURE_SECONDS"
+          },
+          "inputs": [
+            {
+              "id": "vault_in",
+              "description": "The locked vault (input 0). It checks the attestation and the whole transaction.",
+              "utxo_source": {
+                "utxo_type": "price_floor_vault"
+              },
+              "required_index": 0,
+              "asset": "lbtc",
+              "amount_sat": "instance.AMOUNT",
+              "witnesses": {
+                "PATH": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "Either<(), Either<(u64, u64), (u64, u64)>>",
+                  "value": "Left(())"
+                },
+                "ATTESTATION": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "(u64, u32, u256, [u8; 64])",
+                  "value": "params.ATTESTATION"
+                },
+                "CHAIN": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "Either<(u256, u256, u32, u32, [u8; 64]), ((u256, u256, u32, u32, [u8; 64]), (u256, u256, u32, u32, [u8; 64]))>",
+                  "value": "params.CHAIN"
+                }
+              }
+            },
+            {
+              "id": "fee_input",
+              "description": "Wallet L-BTC UTXO covering the network fee.",
+              "utxo_source": "wallet",
+              "asset": "lbtc"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "claimed_out",
+              "description": "Output 0: the claimed vault, at an address that records the claim.",
+              "destination": {
+                "utxo_type": "price_floor_claimed",
+                "args": {
+                  "CLAIM_TIMESTAMP": "params.CLAIM_TIMESTAMP",
+                  "CLAIM_PRICE": "params.CLAIM_PRICE"
+                }
+              },
+              "asset": "lbtc",
+              "amount_sat": "instance.AMOUNT",
+              "confidential": false,
+              "required_index": 0
+            },
+            {
+              "id": "watchtower_announcement",
+              "description": "Output 1: the watchtower announcement: \"WTA\", version 1, vout 0, tag 1, then CLAIM_TIMESTAMP and CLAIM_PRICE as u64 big-endian. The covenant checks it, so a watchtower learns the claim from the chain.",
+              "destination": {
+                "type": "op_return"
+              },
+              "asset": "lbtc",
+              "amount_sat": 0,
+              "confidential": false,
+              "required_index": 1,
+              "data": {
+                "parts": [
+                  {
+                    "type": "bytes",
+                    "value": "0x57544101"
+                  },
+                  {
+                    "type": "u8",
+                    "value": "0"
+                  },
+                  {
+                    "type": "u8",
+                    "value": "1"
+                  },
+                  {
+                    "type": "u64",
+                    "endian": "be",
+                    "value": "params.CLAIM_TIMESTAMP"
+                  },
+                  {
+                    "type": "u64",
+                    "endian": "be",
+                    "value": "params.CLAIM_PRICE"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "terms_keys",
+              "description": "Output 2: the vault's keys, announced: \"WTA\", version 1, vout 0, tag 2, then ROOT_KEY and BENEFICIARY_SCRIPT_HASH. With output 3, the vault's terms, so a watchtower that was never told about the vault learns it from this claim. The covenant checks it.",
+              "destination": {
+                "type": "op_return"
+              },
+              "asset": "lbtc",
+              "amount_sat": 0,
+              "confidential": false,
+              "required_index": 2,
+              "data": {
+                "parts": [
+                  {
+                    "type": "bytes",
+                    "value": "0x57544101"
+                  },
+                  {
+                    "type": "u8",
+                    "value": "0"
+                  },
+                  {
+                    "type": "u8",
+                    "value": "2"
+                  },
+                  {
+                    "type": "pubkey",
+                    "value": "instance.ROOT_KEY"
+                  },
+                  {
+                    "type": "bytes32",
+                    "value": "instance.BENEFICIARY_SCRIPT_HASH"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "terms_limits",
+              "description": "Output 3: the vault's amounts and limits, announced: \"WTA\", version 1, vout 0, tag 3, then FLOOR_PRICE, AMOUNT and WATCHTOWER_FEE as u64, MAX_FUTURE_SECONDS as u32 and WINDOW_BLOCKS as u16, big-endian, and FEE_ASSET_ID in the program's byte order. The covenant checks it.",
+              "destination": {
+                "type": "op_return"
+              },
+              "asset": "lbtc",
+              "amount_sat": 0,
+              "confidential": false,
+              "required_index": 3,
+              "data": {
+                "parts": [
+                  {
+                    "type": "bytes",
+                    "value": "0x57544101"
+                  },
+                  {
+                    "type": "u8",
+                    "value": "0"
+                  },
+                  {
+                    "type": "u8",
+                    "value": "3"
+                  },
+                  {
+                    "type": "u64",
+                    "endian": "be",
+                    "value": "instance.FLOOR_PRICE"
+                  },
+                  {
+                    "type": "u64",
+                    "endian": "be",
+                    "value": "instance.AMOUNT"
+                  },
+                  {
+                    "type": "u64",
+                    "endian": "be",
+                    "value": "instance.WATCHTOWER_FEE"
+                  },
+                  {
+                    "type": "u32",
+                    "endian": "be",
+                    "value": "instance.MAX_FUTURE_SECONDS"
+                  },
+                  {
+                    "type": "u16",
+                    "endian": "be",
+                    "value": "instance.WINDOW_BLOCKS"
+                  },
+                  {
+                    "type": "liquid.asset_id",
+                    "value": "instance.FEE_ASSET_ID"
+                  }
+                ]
+              }
+            },
+            {
+              "id": "watchtower_fee",
+              "description": "Output 4: the vault's watchtower fee, at least WATCHTOWER_FEE of L-BTC, unblinded, to WATCHTOWER_ADDRESS. It wakes the watchtower and pays for its cancel. Unblinded even to a confidential address, because the covenant reads its amount and asset.",
+              "destination": "instance.WATCHTOWER_ADDRESS",
+              "asset": "lbtc",
+              "amount_sat": "instance.WATCHTOWER_FEE",
+              "confidential": false,
+              "required_index": 4
+            },
+            {
+              "id": "fee_change",
+              "description": "L-BTC change back to you.",
+              "destination": "change",
+              "asset": "lbtc",
+              "optional": true
+            }
+          ]
+        },
+        "Cancel": {
+          "$comment": "ATTESTATION and CHAIN are a newer attestation and its chain, with the claim's own params merged in. Anyone can run it; the watchtower does.",
+          "description": "Cancel a claim with a certified attestation newer than it, priced at or above FLOOR_PRICE. The vault goes back to locked.",
+          "intent": "cancel the claim at {params.CLAIM_PRICE} cents per BTC",
+          "params": {
+            "ATTESTATION": {
+              "type": "string",
+              "description": "The newer attestation, in the oracle attestation format v1, as the SimplicityHL tuple (value, time, info, signature). Its feed is BTC/USD:2 and its nonce zero."
+            },
+            "CHAIN": {
+              "type": "string",
+              "description": "The certificates that let its key sign, as SimplicityHL: Left(certificate) for one from ROOT_KEY, or Right((delegate's, oracle's)) for two. Each certificate is (subject, feed id, valid from, valid until, signature)."
+            },
+            "CLAIM_PRICE": {
+              "type": "u64",
+              "description": "The claim's price, in US cents per BTC."
+            },
+            "CLAIM_TIMESTAMP": {
+              "type": "u64",
+              "description": "The claim's timestamp."
+            }
+          },
+          "inputs": [
+            {
+              "id": "claimed_in",
+              "description": "The claimed vault (input 0). The covenant recomputes its address from the claim.",
+              "utxo_source": {
+                "utxo_type": "price_floor_claimed",
+                "args": {
+                  "CLAIM_TIMESTAMP": "params.CLAIM_TIMESTAMP",
+                  "CLAIM_PRICE": "params.CLAIM_PRICE"
+                }
+              },
+              "required_index": 0,
+              "asset": "lbtc",
+              "amount_sat": "instance.AMOUNT",
+              "witnesses": {
+                "PATH": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "Either<(), Either<(u64, u64), (u64, u64)>>",
+                  "value": "Right(Left((params.CLAIM_TIMESTAMP, params.CLAIM_PRICE)))"
+                },
+                "ATTESTATION": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "(u64, u32, u256, [u8; 64])",
+                  "value": "params.ATTESTATION"
+                },
+                "CHAIN": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "Either<(u256, u256, u32, u32, [u8; 64]), ((u256, u256, u32, u32, [u8; 64]), (u256, u256, u32, u32, [u8; 64]))>",
+                  "value": "params.CHAIN"
+                }
+              }
+            },
+            {
+              "id": "fee_input",
+              "description": "Wallet L-BTC UTXO covering the network fee.",
+              "utxo_source": "wallet",
+              "asset": "lbtc"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "vault_out",
+              "description": "Output 0: the vault, locked again.",
+              "destination": {
+                "utxo_type": "price_floor_vault"
+              },
+              "asset": "lbtc",
+              "amount_sat": "instance.AMOUNT",
+              "confidential": false,
+              "required_index": 0
+            },
+            {
+              "id": "fee_change",
+              "description": "L-BTC change back to you.",
+              "destination": "change",
+              "asset": "lbtc",
+              "optional": true
+            }
+          ]
+        },
+        "Payout": {
+          "$comment": "Use the claim's params file. The relative timelock on input 0 is the challenge window.",
+          "description": "Pay a claimed vault out to the beneficiary, once WINDOW_BLOCKS have passed since the claim confirmed.",
+          "intent": "pay {instance.AMOUNT} sat to the beneficiary",
+          "params": {
+            "CLAIM_PRICE": {
+              "type": "u64",
+              "description": "The claim's price, in US cents per BTC."
+            },
+            "CLAIM_TIMESTAMP": {
+              "type": "u64",
+              "description": "The claim's timestamp."
+            }
+          },
+          "inputs": [
+            {
+              "id": "claimed_in",
+              "description": "The claimed vault (input 0), at least WINDOW_BLOCKS old.",
+              "utxo_source": {
+                "utxo_type": "price_floor_claimed",
+                "args": {
+                  "CLAIM_TIMESTAMP": "params.CLAIM_TIMESTAMP",
+                  "CLAIM_PRICE": "params.CLAIM_PRICE"
+                }
+              },
+              "required_index": 0,
+              "asset": "lbtc",
+              "amount_sat": "instance.AMOUNT",
+              "sequence": {
+                "relative_blocks": "instance.WINDOW_BLOCKS"
+              },
+              "witnesses": {
+                "PATH": {
+                  "type": "simplicityhl",
+                  "simplicity_type": "Either<(), Either<(u64, u64), (u64, u64)>>",
+                  "value": "Right(Right((params.CLAIM_TIMESTAMP, params.CLAIM_PRICE)))"
+                },
+                "ATTESTATION": "unused",
+                "CHAIN": "unused"
+              }
+            },
+            {
+              "id": "fee_input",
+              "description": "Wallet L-BTC UTXO covering the network fee.",
+              "utxo_source": "wallet",
+              "asset": "lbtc"
+            }
+          ],
+          "outputs": [
+            {
+              "id": "beneficiary_out",
+              "description": "Output 0: the vault, to the beneficiary.",
+              "destination": "instance.BENEFICIARY_ADDRESS",
+              "asset": "lbtc",
+              "amount_sat": "instance.AMOUNT",
+              "confidential": false,
+              "required_index": 0
+            },
+            {
+              "id": "fee_change",
+              "description": "L-BTC change back to you.",
+              "destination": "change",
+              "asset": "lbtc",
+              "optional": true
+            }
+          ]
+        }
+      }
+    }
+  }
+}

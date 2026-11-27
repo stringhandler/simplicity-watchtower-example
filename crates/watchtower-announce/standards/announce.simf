@@ -1,0 +1,70 @@
+// Watchtower standards v1: reference SimplicityHL for the announcement and the watchtower fee.
+//
+// SimplicityHL has no imports, so a contract copies the functions marked REFERENCE. The
+// rest of the file is an example of their use and a test harness for tests/covenant.rs;
+// neither is part of the standard. examples/price_floor shows a real contract's use.
+//
+// Compile params: WATCHTOWER_SCRIPT_HASH (u256), WATCHTOWER_FEE (u64), FEE_ASSET_ID (u256).
+
+// ---- REFERENCE: announcement --------------------------------------------------------
+
+/// Start an announcement payload: "WTA", format version 1, the index of the announced
+/// output and the window's type tag. Add the params in the order the watch extension
+/// lists them, each fixed width and big-endian, then finalize and pass the hash to
+/// `ensure_announcement`.
+fn announcement_ctx(vout: u8, tag: u8) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x57544101);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, vout);
+    jet::sha_256_ctx_8_add_1(ctx, tag)
+}
+
+/// Assert that output `index` is an OP_RETURN whose first entry is pushed data with
+/// SHA256 `payload_hash`. How the data is pushed, and anything after it, is not checked:
+/// decoders read the first push whatever its opcode.
+fn ensure_announcement(index: u32, payload_hash: u256) {
+    let entry: Option<Either<(u2, u256), Either<u1, u4>>> = unwrap(jet::output_null_datum(index, 0));
+    let push: Either<(u2, u256), Either<u1, u4>> = unwrap(entry);
+    let (_, hash): (u2, u256) = unwrap_left::<Either<u1, u4>>(push);
+    assert!(jet::eq_256(hash, payload_hash));
+}
+
+// ---- REFERENCE: watchtower fee ------------------------------------------------------
+
+/// Assert that output `index` pays at least WATCHTOWER_FEE of FEE_ASSET_ID, unblinded, to
+/// the script whose SHA256 is WATCHTOWER_SCRIPT_HASH.
+///
+/// FEE_ASSET_ID is a param, not `jet::lbtc_asset()`: that jet returns mainnet L-BTC on
+/// every network.
+fn ensure_watchtower_fee(index: u32) {
+    assert!(jet::eq_256(unwrap(jet::output_script_hash(index)), param::WATCHTOWER_SCRIPT_HASH));
+    let pair: (Asset1, Amount1) = unwrap(jet::output_amount(index));
+    let (asset, amount): (Asset1, Amount1) = pair;
+    let asset_bits: u256 = unwrap_right::<(u1, u256)>(asset);
+    let amount: u64 = unwrap_right::<(u1, u256)>(amount);
+    assert!(jet::eq_256(asset_bits, param::FEE_ASSET_ID));
+    assert!(jet::le_64(param::WATCHTOWER_FEE, amount));
+}
+
+// ---- example: announcing three u64 params ---------------------------------------------
+
+/// The announcement of a state with three u64 params, A, B and C, for output 0 under tag
+/// 1: 6 header bytes, then 8 bytes big-endian each, 30 in all. A contract writes one such
+/// function per announcing transition, adding its params in the order its watch extension
+/// lists them.
+fn example_announcement_hash(a: u64, b: u64, c: u64) -> u256 {
+    let ctx: Ctx8 = announcement_ctx(0, 1);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, a);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, b);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, c);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+// ---- test harness --------------------------------------------------------------------
+
+/// What a claim adds after its own checks: the announcement at output 2 and the watchtower
+/// fee at output 3.
+fn main() {
+    ensure_announcement(2, example_announcement_hash(witness::A, witness::B, witness::C));
+    ensure_watchtower_fee(3);
+}

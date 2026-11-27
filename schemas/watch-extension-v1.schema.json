@@ -1,0 +1,279 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Watch extension v1",
+  "description": "A watch extension, <manifest name>.watch.json, beside a txmanifest: which UTXO types a watchtower tracks and which open a challenge window, how to read their announcements, and how to respond. This schema is the source of truth for the file's shape. Loading also checks what a schema can't express: the manifest's SHA-256 matches its pin; tags are unique across track, windows and instance_announcements; announce names are unique within an entry, and an instance field is announced at most once; an announcement fits one push (75 bytes, a 6-byte header included); every state.X names an announced param, unless the window has a plugin; no type is both tracked and a window state. `watchtower check` then checks the extension against the manifest and an instance.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["watch_version", "manifest", "template", "windows"],
+  "properties": {
+    "watch_version": {
+      "description": "The format version.",
+      "type": "integer",
+      "const": 1
+    },
+    "$comment": {
+      "description": "Free text for people. Ignored.",
+      "type": "string"
+    },
+    "manifest": {
+      "$ref": "#/definitions/manifest"
+    },
+    "template": {
+      "description": "The contract template in the manifest.",
+      "type": "string"
+    },
+    "track": {
+      "description": "Tracked states: the states a contract rests in between claims. The watchtower tracks them so it can derive the window states' addresses, but never responds to them.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/track" },
+      "default": []
+    },
+    "windows": {
+      "description": "Window states: types whose appearance means a claim was made and its challenge window is open, and how to respond to each.",
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/definitions/window" }
+    },
+    "instance_announcements": {
+      "description": "Announcements of instance fields: the contract's fixed terms, which its address commits to but doesn't reveal. With them a transaction says which contract it belongs to, so a watchtower never given the instance file learns it from the chain. An open watch, registered with a fee address and no instance, relies on them: it finds each contract that pays its fee address by the claim's announcements, and checks their values by deriving the claimed output's address. The covenant must require them, as it requires the window's own announcement.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/instance_announcement" },
+      "default": []
+    }
+  },
+  "definitions": {
+    "manifest": {
+      "description": "The manifest this extension describes, pinned by the SHA-256 of its bytes. A mismatch is a load error.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {
+          "description": "The manifest's path, relative to the extension's directory.",
+          "type": "string"
+        },
+        "sha256": {
+          "description": "The SHA-256 of the manifest's bytes, in hex, optionally prefixed with `sha256:`.",
+          "type": "string",
+          "pattern": "^(sha256:)?[0-9a-fA-F]{64}$"
+        }
+      }
+    },
+
+    "track": {
+      "description": "A tracked state: one the contract rests in between claims. `tag`, `announce` and `instance_updates` are present only when transitions into the type announce its params, which they should when those params change, such as CURRENT_DEBT after a partial repayment.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["utxo_type"],
+      "properties": {
+        "utxo_type": {
+          "description": "The tracked state's type.",
+          "type": "string"
+        },
+        "tag": { "$ref": "#/definitions/tag" },
+        "announce": { "$ref": "#/definitions/announce" },
+        "instance_updates": {
+          "description": "Instance fields this type's announcement updates, such as CURRENT_DEBT: field name to the value it takes, usually state.X.",
+          "$ref": "#/definitions/value_map"
+        }
+      },
+      "allOf": [
+        { "$ref": "#/definitions/announce_needs_tag" },
+        {
+          "if": {
+            "required": ["instance_updates"],
+            "properties": { "instance_updates": { "minProperties": 1 } }
+          },
+          "then": { "$ref": "#/definitions/has_tag" }
+        }
+      ]
+    },
+
+    "window": {
+      "description": "A window state and how to respond to it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["utxo_type", "respond", "oracle", "deadline_blocks"],
+      "properties": {
+        "tag": { "$ref": "#/definitions/tag" },
+        "utxo_type": {
+          "description": "The window state's type.",
+          "type": "string"
+        },
+        "announce": { "$ref": "#/definitions/announce" },
+        "respond": { "$ref": "#/definitions/respond" },
+        "oracle": { "$ref": "#/definitions/oracle" },
+        "deadline_blocks": {
+          "description": "Blocks after the claim's UTXO confirms before the claimant can finalise: the window's length.",
+          "$ref": "#/definitions/value"
+        },
+        "fee_output": { "$ref": "#/definitions/fee_output" },
+        "plugin": {
+          "description": "Path to a Rhai policy plugin, relative to the extension: advice before a response is built, or recovery of a claim's params for a contract that doesn't announce. Omitted or null for none.",
+          "type": ["string", "null"]
+        },
+        "plugin_may_veto": {
+          "description": "Whether the plugin's \"honest\" verdict may stop a response the covenant would accept. Without it, the watchtower responds anyway and alerts, so a buggy plugin can't silently cost a borrower their collateral.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "allOf": [
+        { "$ref": "#/definitions/announce_needs_tag" },
+        {
+          "$comment": "Without an announcement, a plugin must recover the claim's state params.",
+          "if": { "not": { "$ref": "#/definitions/has_tag" } },
+          "then": {
+            "required": ["plugin"],
+            "properties": { "plugin": { "type": "string" } }
+          }
+        }
+      ]
+    },
+
+    "instance_announcement": {
+      "description": "Some of the contract's instance fields, announced. Its `vout` byte names the contract's output it describes, such as the claimed UTXO. Several announcements together can carry more fields than one push holds.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tag", "announce"],
+      "properties": {
+        "tag": {
+          "description": "The announcement tag. Unique across track, windows and instance_announcements; 0 is reserved.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 255
+        },
+        "announce": {
+          "description": "The layout: instance fields, by their names in the template, in payload order.",
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/announce_field" }
+        }
+      }
+    },
+
+    "respond": {
+      "description": "The response.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "description": "The response action in `template`. Its first covenant input MUST spend the window's utxo_type.",
+          "type": "string"
+        },
+        "params": {
+          "description": "Action params, beyond the oracle group, that the watchtower supplies.",
+          "$ref": "#/definitions/value_map"
+        },
+        "instance_updates": {
+          "description": "Instance fields updated for this build. The instance file's copy of a mutable field may be stale; the announced value is not.",
+          "$ref": "#/definitions/value_map"
+        }
+      }
+    },
+
+    "oracle": {
+      "description": "The oracle attestation the response carries, in the oracle attestation format v1, as the action's ATTESTATION and CHAIN witnesses: the attestation, and the certificates under the contract's root key that let its oracle key sign.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["codec", "feed", "root_key", "max_future_seconds"],
+      "properties": {
+        "codec": {
+          "description": "The attestation format and its witnesses.",
+          "const": "simplicity-oracle-v1"
+        },
+        "feed": {
+          "description": "The feed's name, such as BTC/USD:2 (US cents per BTC).",
+          "type": "string"
+        },
+        "prefix": {
+          "description": "The attestation group's witness-name prefix; empty for the default group.",
+          "type": "string",
+          "default": ""
+        },
+        "root_key": {
+          "description": "The x-only root key the contract trusts for oracle keys, usually instance.ROOT_KEY: it certifies an oracle key, or a delegate that certifies one.",
+          "$ref": "#/definitions/value"
+        },
+        "newer_than": {
+          "description": "An attestation's time must be strictly greater than this. Omitted or null for no bound.",
+          "anyOf": [{ "$ref": "#/definitions/value" }, { "type": "null" }]
+        },
+        "max_future_seconds": {
+          "description": "How far past now an attestation's timestamp may be.",
+          "$ref": "#/definitions/value"
+        }
+      }
+    },
+
+    "fee_output": {
+      "description": "The watchtower fee output: an output every claim must pay to the watchtower's address, which funds the response. Omitted or null for a contract without one.",
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["script_hash"],
+      "properties": {
+        "script_hash": {
+          "description": "The instance field holding the SHA-256 of the watchtower's fee scriptPubKey, usually instance.WATCHTOWER_SCRIPT_HASH.",
+          "$ref": "#/definitions/value"
+        }
+      }
+    },
+
+    "tag": {
+      "description": "The announcement tag: the byte in the announcement that says which entry of this extension it belongs to. Unique across track, windows and instance_announcements; 0 is reserved. Omitted or null when the type doesn't announce.",
+      "type": ["integer", "null"],
+      "minimum": 1,
+      "maximum": 255
+    },
+
+    "announce": {
+      "description": "The announcement layout: the type's state params, in payload order, each fixed width and big-endian. A reader binds these from the announcement and every other param from its default.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/announce_field" },
+      "default": []
+    },
+
+    "announce_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type"],
+      "properties": {
+        "name": {
+          "description": "A state param of the type, or in an instance announcement, an instance field.",
+          "type": "string"
+        },
+        "type": {
+          "description": "Integers are big-endian. bytes32 and asset_id are 32 bytes as the program sees them; an asset_id's value is written in display order, the bytes reversed, as instance files write asset ids.",
+          "enum": ["u8", "u16", "u32", "u64", "bytes32", "asset_id"]
+        }
+      }
+    },
+
+    "value": {
+      "description": "A reference or a literal, never arithmetic: instance.X (instance field X, with announced updates applied), state.X (state param X of the UTXO in hand), a decimal literal, or a 0x hex literal.",
+      "type": "string",
+      "pattern": "^(instance\\.[A-Za-z0-9_]+|state\\.[A-Za-z0-9_]+|[0-9]+|0x[0-9A-Fa-f]+)$"
+    },
+
+    "value_map": {
+      "type": "object",
+      "additionalProperties": { "$ref": "#/definitions/value" },
+      "default": {}
+    },
+
+    "has_tag": {
+      "required": ["tag"],
+      "properties": { "tag": { "type": "integer" } }
+    },
+
+    "announce_needs_tag": {
+      "$comment": "A non-empty `announce` needs a `tag`.",
+      "if": {
+        "required": ["announce"],
+        "properties": { "announce": { "minItems": 1 } }
+      },
+      "then": { "$ref": "#/definitions/has_tag" }
+    }
+  }
+}

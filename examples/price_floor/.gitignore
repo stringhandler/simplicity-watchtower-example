@@ -1,0 +1,19 @@
+# What a run writes: the wallet's instance and state files, keys and wallets, the
+# watchtower's store and alerts, and your attestations.
+vault.instance.json
+vault.state.*.json
+/contract/txmanifest.instance.*.json
+/contract/txmanifest.state.*.json
+/contract/txmanifest.state.history.json
+*-wallet.json
+wallet.json
+# what create-wallet writes beside a wallet
+config.json
+wallet-data/
+state.db
+state.db-wal
+state.db-shm
+alerts.jsonl
+attestations/
+cert.json
+params/

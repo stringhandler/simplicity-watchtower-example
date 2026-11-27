@@ -1,0 +1,45 @@
+# The generic watchtower, watching every price_floor vault that names it, on Liquid
+# testnet. Paths are relative to this file. The oracle is the test oracle page,
+# https://stringhandler.github.io/simplicity-test-oracle/: attestations you sign there and
+# save into attestations/. See README.md for the whole run.
+network = "liquidtestnet"
+poll_secs = 5
+store = "sqlite://state.db"
+alert_file = "alerts.jsonl"
+
+[chain]
+# Blockstream's public Esplora rate-limits a busy run; liquid.network's is more forgiving.
+esplora_url = "https://liquid.network/liquidtestnet/api"
+
+# The watchtower's own wallet, a tx-manifest-wallet wallet file. It signs the cancel, and
+# its address is the vault's WATCHTOWER_ADDRESS, so each claim's fee output funds it.
+[wallet]
+path = "watchtower-wallet.json"
+# The wallet library's config: Liquid testnet, through liquid.network's Esplora.
+config = "wallet-config.json"
+fee_rate = "0.2"
+
+# The test oracle: every attestation file in attestations/, in the oracle attestation format
+# v1. cert.json is the test root key's certificate for its key; the root key is the vault's
+# default ROOT_KEY. If the chain goes through a delegate, cert.json holds both certificates.
+[[oracles]]
+feed = "BTC/USD:2"
+kind = "dir"
+path = "attestations"
+certificates = ["cert.json"]
+poll_secs = 5
+
+# An open watch: no instance file. The watchtower is never told about a vault. Anyone who
+# locks one with this fee_address as its WATCHTOWER_ADDRESS is watched from the vault's
+# first claim, which pays this address and announces the vault's terms; the watchtower
+# checks them by deriving the claimed output's address. Each vault gets a watch of its own,
+# named vaults/<its program leaf>.
+#
+# To watch one vault you hold the instance file of instead, add `instance = "<its file>"`,
+# and give that watch an address of its own.
+[[watches]]
+id = "vaults"
+extension = "contract/txmanifest.watch.json"
+# The address every vault pays: replace it with your watchtower wallet's address, and
+# publish it. This placeholder (script 0014 99…99) is valid but nobody can spend it.
+fee_address = "tlq1qq2kth0f0n8ammv6unq5l0a9j4wxjk5x4y86tquhwez0rmr33eq8mm8rhkq2z73e02qm3dke6yphw76lwsxayz446v4ptnxv7x"

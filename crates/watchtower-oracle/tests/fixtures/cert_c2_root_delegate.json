@@ -1,0 +1,9 @@
+{
+  "issuer": "02690003b8eb4acc4d85df482b63a0e84e065927f77b38043df17ef1561bfad4",
+  "subject": "24e0f8125220c0a1c279c20cf79d0f203698e6bc6863bfb8f8d54a128f36a09d",
+  "role": 2,
+  "feed": null,
+  "valid_from": 1767225600,
+  "valid_until": 1798761599,
+  "sig": "93bab39ee6955a2de27dfe04889a493622b46722e57d22c07a0f8b76cb4eeef6c7edb60df18d463c4ea67f2e46e518424d39f643345f44fd90f6da0a49b56acf"
+}

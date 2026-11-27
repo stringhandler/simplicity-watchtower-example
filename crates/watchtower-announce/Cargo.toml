@@ -1,0 +1,17 @@
+[package]
+name = "watchtower-announce"
+version = "0.2.0"
+edition.workspace = true
+license.workspace = true
+description = "The watchtower announcement OP_RETURN, which publishes a new UTXO's state params, and routing a transaction to its contract by program leaf"
+
+[dependencies]
+elements.workspace = true
+anyhow.workspace = true
+hex.workspace = true
+
+[dev-dependencies]
+# The covenant tests run standards/announce.simf on the wallet library's BitMachine.
+tx-manifest-lib.workspace = true
+lwk_wollet.workspace = true
+serde_json.workspace = true

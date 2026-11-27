@@ -1,0 +1,5 @@
+{
+  "default_network": "testnet",
+  "default_backend": "esplora",
+  "default_esplora": "https://liquid.network/liquidtestnet/api"
+}

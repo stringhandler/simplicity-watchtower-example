@@ -1,0 +1,27 @@
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+watchtower-oracle = { path = "crates/watchtower-oracle", default-features = false }
+watchtower-announce = { path = "crates/watchtower-announce" }
+watchtower-core = { path = "crates/watchtower-core" }
+watchtower-store = { path = "crates/watchtower-store" }
+# The wallet library, with the watcher APIs: `UtxoDeriver` and typed dry-run verdicts.
+# Pinned to a commit of txmanifest-wallet's main until a release carries them.
+tx-manifest-lib = { git = "https://github.com/stringhandler/txmanifest-wallet", rev = "467fb4e841b432700ff5df6fe8c26847b47e4ded" }
+watchtower-txmanifest = { path = "crates/watchtower-txmanifest" }
+# The version lwk_wollet 0.9 uses, so `elements` types are shared with the wallet library.
+elements = "0.25"
+lwk_wollet = "0.9"
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+ureq = { version = "2", features = ["json"] }

@@ -1,0 +1,9 @@
+/target
+# Files a daemon writes when run from a checkout. Keep secrets out of git.
+state.json
+alerts.jsonl
+*.wallet.json
+watcher-wallet.json
+*.l402
+.env
+/data/

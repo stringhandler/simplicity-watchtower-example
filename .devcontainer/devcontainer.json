@@ -1,0 +1,14 @@
+{
+  "name": "watchtower",
+  "build": { "dockerfile": "Dockerfile" },
+  // Linux build artifacts go to volumes, apart from the host's target/ directories.
+  "mounts": [
+    "source=watchtower-target,target=/workspaces/${localWorkspaceFolderBasename}/target,type=volume",
+    "source=watchtower-dev-cache,target=/cache,type=volume"
+  ],
+  // Builds the watchtower and installs tx-manifest-wallet: several minutes, once.
+  "postCreateCommand": ".devcontainer/post-create.sh",
+  "customizations": {
+    "vscode": { "extensions": ["rust-lang.rust-analyzer"] }
+  }
+}

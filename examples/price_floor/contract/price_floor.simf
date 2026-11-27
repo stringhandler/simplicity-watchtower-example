@@ -1,0 +1,343 @@
+// price_floor: a vault of L-BTC that pays a beneficiary once BTC/USD falls below a floor.
+// The smallest contract with a challenge window, written to show the watchtower at work.
+//
+//   lock    the wallet pays AMOUNT to the vault address; no program runs
+//   claim   anyone presents a certified oracle attestation priced below FLOOR_PRICE. The
+//           vault moves to the claimed state, at an address that records the attestation's
+//           time and price. Output 1 announces the claim, outputs 2 and 3 announce the
+//           vault's terms, and output 4 pays the watchtower.
+//   cancel  anyone presents a certified attestation newer than the claim, priced at or above
+//           FLOOR_PRICE, and the vault goes back to the locked state
+//   payout  once WINDOW_BLOCKS have passed since the claim confirmed, anyone sends the vault
+//           to the beneficiary
+//
+// A claim with an old, low price is the attack: unless someone cancels it in time, the
+// beneficiary is paid although the price has recovered. One honest watcher is enough.
+//
+// Attestations are in the oracle attestation format v1, for the feed BTC/USD:2 (US cents
+// per BTC), and public: their nonce is zero. The vault trusts no oracle key itself. It
+// commits to ROOT_KEY, which certifies an oracle key directly, or certifies a delegate that
+// certifies it, each certificate for a range of attestation times.
+//
+// A claim carries everything a watchtower needs, so one that was never told about the vault
+// can still cancel it: the claim itself, and the vault's terms, every compile param but the
+// watchtower's own script hash. The vault's address commits to all of them, so a watchtower
+// checks the announced values by deriving the claimed output's address from them. They take
+// three OP_RETURN outputs because Liquid relays at most 80 bytes of data in each, though it
+// relays several in one transaction.
+//
+// The state is a storage leaf beside the program in the taproot tree, so the program is the
+// same in both states and only the address changes.
+//
+// Compile params: FLOOR_PRICE (u64, US cents), AMOUNT (u64, sat of FEE_ASSET_ID),
+// BENEFICIARY_SCRIPT_HASH (u256), ROOT_KEY (u256, x-only), MAX_FUTURE_SECONDS (u32),
+// WINDOW_BLOCKS (u16), and the watchtower fee's WATCHTOWER_SCRIPT_HASH (u256),
+// WATCHTOWER_FEE (u64) and FEE_ASSET_ID (u256, L-BTC on this network).
+
+// ---- Boolean helpers ------------------------------------------------------------------
+
+fn not(bit: bool) -> bool {
+    <u1>::into(jet::complement_1(<bool>::into(bit)))
+}
+
+// ---- Inputs and outputs ---------------------------------------------------------------
+
+fn ensure_input_script_hash(index: u32, expected: u256) {
+    assert!(jet::eq_256(unwrap(jet::input_script_hash(index)), expected));
+}
+
+fn ensure_output_script_hash(index: u32, expected: u256) {
+    assert!(jet::eq_256(unwrap(jet::output_script_hash(index)), expected));
+}
+
+/// An explicit input's or output's asset and amount. A confidential one fails.
+fn explicit_asset_and_amount(pair: (Asset1, Amount1)) -> (u256, u64) {
+    let (asset, amount): (Asset1, Amount1) = pair;
+    let asset_bits: u256 = unwrap_right::<(u1, u256)>(asset);
+    let amount: u64 = unwrap_right::<(u1, u256)>(amount);
+    (asset_bits, amount)
+}
+
+/// Input `index` holds the vault: exactly AMOUNT of FEE_ASSET_ID, explicit.
+fn ensure_input_holds_vault(index: u32) {
+    let (asset, amount): (u256, u64) = explicit_asset_and_amount(unwrap(jet::input_amount(index)));
+    assert!(jet::eq_256(asset, param::FEE_ASSET_ID));
+    assert!(jet::eq_64(amount, param::AMOUNT));
+}
+
+/// Output `index` carries the vault on: exactly AMOUNT of FEE_ASSET_ID, explicit.
+fn ensure_output_holds_vault(index: u32) {
+    let (asset, amount): (u256, u64) = explicit_asset_and_amount(unwrap(jet::output_amount(index)));
+    assert!(jet::eq_256(asset, param::FEE_ASSET_ID));
+    assert!(jet::eq_64(amount, param::AMOUNT));
+}
+
+// ---- The state, as a storage leaf -----------------------------------------------------
+
+/// A claim: the attestation's time, and its price in US cents.
+type Claim = (u64, u64);
+
+fn storage_leaf(slot: u256) -> u256 {
+    let ctx: Ctx8 = jet::tapdata_init();
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, slot))
+}
+
+/// The script hash of this program's address with `slot` as its one storage leaf: the
+/// taproot tree is the program's leaf and the storage leaf, under BIP-341's unspendable
+/// internal key.
+fn script_hash_for_slot(slot: u256) -> u256 {
+    let tap_node: u256 = jet::build_tapbranch(jet::tapleaf_hash(), storage_leaf(slot));
+    let bip0341_key: u256 = 0x50929b74c1a04954b78b4b6035e97a5e078a5a0f28ec96d547bfee9ace803ac0;
+    let tweaked_key: u256 = jet::build_taptweak(bip0341_key, tap_node);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, 0x5120); // segwit v1, 32 bytes
+    jet::sha_256_ctx_8_finalize(jet::sha_256_ctx_8_add_32(ctx, tweaked_key))
+}
+
+/// The locked vault: an all-zero slot.
+fn locked_script_hash() -> u256 {
+    script_hash_for_slot(0x0000000000000000000000000000000000000000000000000000000000000000)
+}
+
+/// A claimed vault: `claim_timestamp || claim_price || 0 || 1`, 8 bytes big-endian each.
+fn claimed_script_hash(claim: Claim) -> u256 {
+    let (claim_timestamp, claim_price): Claim = claim;
+    let slot: u256 = <(u128, u128)>::into((
+        <(u64, u64)>::into((claim_timestamp, claim_price)),
+        <(u64, u64)>::into((0, 1))
+    ));
+    script_hash_for_slot(slot)
+}
+
+// ---- Watchtower standards v1, as in the watchtower's standards/announce.simf ----------
+
+/// Start an announcement payload: "WTA", format version 1, the index of the announced
+/// output and its tag. The caller adds the state params, big-endian, and finalizes.
+fn announcement_ctx(vout: u8, tag: u8) -> Ctx8 {
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, 0x57544101);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, vout);
+    jet::sha_256_ctx_8_add_1(ctx, tag)
+}
+
+/// Assert that output `index` is an OP_RETURN whose first entry is pushed data with
+/// SHA256 `payload_hash`. How the data is pushed, and anything after it, is not checked.
+fn ensure_announcement(index: u32, payload_hash: u256) {
+    let entry: Option<Either<(u2, u256), Either<u1, u4>>> = unwrap(jet::output_null_datum(index, 0));
+    let push: Either<(u2, u256), Either<u1, u4>> = unwrap(entry);
+    let (_, hash): (u2, u256) = unwrap_left::<Either<u1, u4>>(push);
+    assert!(jet::eq_256(hash, payload_hash));
+}
+
+/// Assert that output `index` pays at least WATCHTOWER_FEE of FEE_ASSET_ID, unblinded, to
+/// the script whose SHA256 is WATCHTOWER_SCRIPT_HASH. FEE_ASSET_ID is a param because
+/// `jet::lbtc_asset()` returns mainnet L-BTC on every network.
+fn ensure_watchtower_fee(index: u32) {
+    ensure_output_script_hash(index, param::WATCHTOWER_SCRIPT_HASH);
+    let (asset, amount): (u256, u64) = explicit_asset_and_amount(unwrap(jet::output_amount(index)));
+    assert!(jet::eq_256(asset, param::FEE_ASSET_ID));
+    assert!(jet::le_64(param::WATCHTOWER_FEE, amount));
+}
+
+/// Tag 1: the claimed vault at output 0, with CLAIM_TIMESTAMP and CLAIM_PRICE, 8 bytes
+/// big-endian each.
+fn claim_announcement_hash(claim: Claim) -> u256 {
+    let (claim_timestamp, claim_price): Claim = claim;
+    let ctx: Ctx8 = announcement_ctx(0, 1);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, claim_timestamp);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, claim_price);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/// Tag 2: the vault's keys, for the vault at output 0: ROOT_KEY and BENEFICIARY_SCRIPT_HASH,
+/// 32 bytes each.
+fn keys_announcement_hash() -> u256 {
+    let ctx: Ctx8 = announcement_ctx(0, 2);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, param::ROOT_KEY);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, param::BENEFICIARY_SCRIPT_HASH);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+/// Tag 3: the vault's amounts and limits, for the vault at output 0: FLOOR_PRICE, AMOUNT
+/// and WATCHTOWER_FEE (8 bytes each), MAX_FUTURE_SECONDS (4), WINDOW_BLOCKS (2), all
+/// big-endian, and FEE_ASSET_ID (32, as the program sees it).
+fn limits_announcement_hash() -> u256 {
+    let ctx: Ctx8 = announcement_ctx(0, 3);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, param::FLOOR_PRICE);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, param::AMOUNT);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, param::WATCHTOWER_FEE);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, param::MAX_FUTURE_SECONDS);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_2(ctx, param::WINDOW_BLOCKS);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, param::FEE_ASSET_ID);
+    jet::sha_256_ctx_8_finalize(ctx)
+}
+
+// ---- Oracle attestations, in the oracle attestation format v1 -------------------------
+
+/// The feed this vault reads, "BTC/USD:2", as its 32-byte id: the name in ASCII,
+/// zero-padded.
+fn feed_id() -> u256 {
+    0x4254432f5553443a320000000000000000000000000000000000000000000000
+}
+
+/// A public attestation's value, time, info and signature. Its feed is feed_id() and its
+/// nonce zero, so neither is in the witness.
+type Attestation = (u64, u32, u256, Signature);
+
+/// A certificate's subject key, feed id (zero for any feed), range of attestation times and
+/// signature. Its role is fixed by its place in the chain, so it isn't in the witness.
+type Certificate = (Pubkey, u256, u32, u32, Signature);
+
+/// ROOT_KEY's certificate for the oracle key, or ROOT_KEY's certificate for a delegate key
+/// and the delegate's for the oracle key.
+type Chain = Either<Certificate, (Certificate, Certificate)>;
+
+/// Check that `issuer` certified a key in `role` (1 signs attestations, 2 signs
+/// certificates) for this feed, or any, at `time`, and return the key.
+fn verify_certificate(issuer: Pubkey, role: u8, cert: Certificate, time: u32) -> Pubkey {
+    let (subject, feed, valid_from, valid_until, sig): Certificate = cert;
+    match jet::eq_256(feed, 0) {
+        true => {},
+        false => assert!(jet::eq_256(feed, feed_id())),
+    };
+    assert!(jet::le_32(valid_from, time));
+    assert!(jet::le_32(time, valid_until));
+    // sha256("simplicity-oracle/certificate/v1")
+    let tag: u256 = 0xa3c2ebd1baa3608993ac2c68ef9443f31d31e9abb5d9247c4df9ffd0a4f5963d;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, subject);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_1(ctx, role);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, feed);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, valid_from);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, valid_until);
+    jet::bip_0340_verify((issuer, jet::sha_256_ctx_8_finalize(ctx)), sig);
+    subject
+}
+
+/// The oracle key `chain` lets sign an attestation dated `time`.
+fn oracle_key(chain: Chain, time: u32) -> Pubkey {
+    match chain {
+        Left(cert: Certificate) => verify_certificate(param::ROOT_KEY, 1, cert, time),
+        Right(certs: (Certificate, Certificate)) => {
+            let (link, cert): (Certificate, Certificate) = certs;
+            let delegate: Pubkey = verify_certificate(param::ROOT_KEY, 2, link, time);
+            verify_certificate(delegate, 1, cert, time)
+        },
+    }
+}
+
+/// Check that a key `chain` certifies signed `attestation`, and return its value (US cents
+/// per BTC) and time.
+fn verify_attestation(attestation: Attestation, chain: Chain) -> (u64, u32) {
+    let (value, time, info, sig): Attestation = attestation;
+    let key: Pubkey = oracle_key(chain, time);
+    // sha256("simplicity-oracle/attestation/v1")
+    let tag: u256 = 0xd3ac098190625767972c6778edb9fd9839046bd5be380ea8a9cb6266cff350af;
+    let ctx: Ctx8 = jet::sha_256_ctx_8_init();
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, tag);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, feed_id());
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_8(ctx, value);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_4(ctx, time);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, info);
+    let ctx: Ctx8 = jet::sha_256_ctx_8_add_32(ctx, 0); // the nonce: public attestations only
+    jet::bip_0340_verify((key, jet::sha_256_ctx_8_finalize(ctx)), sig);
+    (value, time)
+}
+
+/// An attestation's 4-byte time as the claim's 8-byte timestamp.
+fn widen(time: u32) -> u64 {
+    <(u32, u32)>::into((0, time))
+}
+
+/// Assert that `time` is less than MAX_FUTURE_SECONDS past the chain's median time.
+///
+/// A program can't read the time, but a transaction whose lock time is a time can only be
+/// mined once the chain's median time past is beyond it. Demanding a lock time of at least
+/// `time - MAX_FUTURE_SECONDS` bounds how far ahead of the chain a claim's attestation can
+/// be dated. Without it, a leaked oracle key could date a claim past every honest
+/// attestation, and nobody could cancel it until real time caught up.
+fn ensure_not_from_the_future(time: u32) {
+    let (borrow, earliest): (bool, u32) = jet::subtract_32(time, param::MAX_FUTURE_SECONDS);
+    assert!(not(borrow));
+    jet::check_lock_time(earliest);
+}
+
+/// Assert that WINDOW_BLOCKS have passed since this input, the claimed vault, confirmed.
+/// It reads the input's own nSequence, which BIP-68 enforces input by input.
+fn ensure_window_elapsed() {
+    assert!(jet::le_32(2, jet::version()));
+    let (flags, blocks): (u16, u16) = <u32>::into(jet::current_sequence());
+    // Bit 31 disables the lock; bit 22 would count it in 512-second units, not blocks.
+    assert!(jet::is_zero_16(jet::and_16(flags, 0x8040)));
+    assert!(jet::le_16(param::WINDOW_BLOCKS, blocks));
+}
+
+// ---- The paths ------------------------------------------------------------------------
+
+/// Claim: the locked vault (input 0) moves to the claimed state (output 0) on an
+/// attestation priced below FLOOR_PRICE. Output 1 announces the claim, outputs 2 and 3 the
+/// vault's terms, and output 4 pays the watchtower.
+fn claim(attestation: Attestation, chain: Chain) {
+    assert!(jet::eq_32(jet::current_index(), 0));
+    ensure_input_script_hash(0, locked_script_hash());
+    ensure_input_holds_vault(0);
+
+    let (price, time): (u64, u32) = verify_attestation(attestation, chain);
+    ensure_not_from_the_future(time);
+    assert!(jet::lt_64(price, param::FLOOR_PRICE));
+
+    let claimed: Claim = (widen(time), price);
+    ensure_output_script_hash(0, claimed_script_hash(claimed));
+    ensure_output_holds_vault(0);
+    ensure_announcement(1, claim_announcement_hash(claimed));
+    ensure_announcement(2, keys_announcement_hash());
+    ensure_announcement(3, limits_announcement_hash());
+    ensure_watchtower_fee(4);
+}
+
+/// Cancel: the claimed vault (input 0) goes back to locked (output 0) on an attestation
+/// newer than the claim, priced at or above FLOOR_PRICE. Anyone may.
+fn cancel(claimed: Claim, attestation: Attestation, chain: Chain) {
+    assert!(jet::eq_32(jet::current_index(), 0));
+    ensure_input_script_hash(0, claimed_script_hash(claimed));
+    ensure_input_holds_vault(0);
+
+    let (claim_timestamp, _): Claim = claimed;
+    let (price, time): (u64, u32) = verify_attestation(attestation, chain);
+    assert!(jet::lt_64(claim_timestamp, widen(time)));
+    assert!(jet::le_64(param::FLOOR_PRICE, price));
+
+    ensure_output_script_hash(0, locked_script_hash());
+    ensure_output_holds_vault(0);
+}
+
+/// Payout: after the window, the claimed vault (input 0) goes to the beneficiary (output 0).
+///
+/// Nothing stops a cancel after the window: a program can't require that a height has *not*
+/// been reached. A claim stays open to cancel until it is paid out.
+fn payout(claimed: Claim) {
+    assert!(jet::eq_32(jet::current_index(), 0));
+    ensure_input_script_hash(0, claimed_script_hash(claimed));
+    ensure_input_holds_vault(0);
+    ensure_window_elapsed();
+
+    ensure_output_script_hash(0, param::BENEFICIARY_SCRIPT_HASH);
+    ensure_output_holds_vault(0);
+}
+
+/// PATH selects the path: Left(()) claims; Right(Left(claim)) cancels it, Right(Right(claim))
+/// pays it out. A payout reads no attestation.
+fn main() {
+    let attestation: Attestation = witness::ATTESTATION;
+    let chain: Chain = witness::CHAIN;
+    match witness::PATH {
+        Left(unit: ()) => claim(attestation, chain),
+        Right(claimed_path: Either<Claim, Claim>) => match claimed_path {
+            Left(claimed: Claim) => cancel(claimed, attestation, chain),
+            Right(claimed: Claim) => payout(claimed),
+        },
+    }
+}

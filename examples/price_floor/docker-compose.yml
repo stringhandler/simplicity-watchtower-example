@@ -1,0 +1,21 @@
+# The price_floor example: the generic watchtower, watching every vault that pays it, on
+# Liquid testnet. This directory is the container's /watch, read-write: the config, the
+# contract, the oracle's attestations and the watchtower's wallet come in; the store, the
+# alerts and the wallet's sync cache go out. See README.md for the whole run.
+#
+#   docker compose run --rm watchtower check
+#   docker compose up                          # run, until stopped
+#   docker compose run --rm watchtower script-hash <address>
+#
+# On Linux the container's user must be able to write here: add
+# `user: "<your uid>:<your gid>"` below.
+services:
+  watchtower:
+    build:
+      context: ../..
+    image: watchtower:dev
+    volumes:
+      - type: bind
+        source: .
+        target: /watch
+    command: ["run"]

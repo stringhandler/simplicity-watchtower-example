@@ -1,0 +1,93 @@
+{
+  "watch_version": 1,
+  "$comment": "Watch extension for price_floor. Re-pin manifest.sha256 after editing txmanifest.json. A claim announces the vault's terms (tags 2 and 3) as well as the claim (tag 1), so an open watch, given no instance, can watch every vault that pays its fee address.",
+  "manifest": {
+    "path": "txmanifest.json",
+    "sha256": "212c83a79ca7b135bbb835a30fbd72a3bed31883bfe4855cbba18f29de9cb5a7"
+  },
+  "template": "price_floor",
+  "track": [
+    {
+      "utxo_type": "price_floor_vault"
+    }
+  ],
+  "windows": [
+    {
+      "tag": 1,
+      "utxo_type": "price_floor_claimed",
+      "announce": [
+        {
+          "name": "CLAIM_TIMESTAMP",
+          "type": "u64"
+        },
+        {
+          "name": "CLAIM_PRICE",
+          "type": "u64"
+        }
+      ],
+      "respond": {
+        "action": "Cancel",
+        "params": {
+          "CLAIM_TIMESTAMP": "state.CLAIM_TIMESTAMP",
+          "CLAIM_PRICE": "state.CLAIM_PRICE"
+        }
+      },
+      "oracle": {
+        "codec": "simplicity-oracle-v1",
+        "feed": "BTC/USD:2",
+        "prefix": "",
+        "root_key": "instance.ROOT_KEY",
+        "newer_than": "state.CLAIM_TIMESTAMP",
+        "max_future_seconds": "instance.MAX_FUTURE_SECONDS"
+      },
+      "deadline_blocks": "instance.WINDOW_BLOCKS",
+      "fee_output": {
+        "script_hash": "instance.WATCHTOWER_SCRIPT_HASH"
+      }
+    }
+  ],
+  "instance_announcements": [
+    {
+      "tag": 2,
+      "announce": [
+        {
+          "name": "ROOT_KEY",
+          "type": "bytes32"
+        },
+        {
+          "name": "BENEFICIARY_SCRIPT_HASH",
+          "type": "bytes32"
+        }
+      ]
+    },
+    {
+      "tag": 3,
+      "announce": [
+        {
+          "name": "FLOOR_PRICE",
+          "type": "u64"
+        },
+        {
+          "name": "AMOUNT",
+          "type": "u64"
+        },
+        {
+          "name": "WATCHTOWER_FEE",
+          "type": "u64"
+        },
+        {
+          "name": "MAX_FUTURE_SECONDS",
+          "type": "u32"
+        },
+        {
+          "name": "WINDOW_BLOCKS",
+          "type": "u16"
+        },
+        {
+          "name": "FEE_ASSET_ID",
+          "type": "asset_id"
+        }
+      ]
+    }
+  ]
+}

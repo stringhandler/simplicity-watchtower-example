@@ -1,0 +1,50 @@
+{
+  "watch_version": 1,
+  "$comment": "Watch extension for lending_v5. Re-pin manifest.sha256 after editing txmanifest.json.",
+  "manifest": {
+    "path": "txmanifest.json",
+    "sha256": "d181e4931bb659f8c7f663fb9952f9bed6499e354ba0fd44c11e5b40b338bbd5"
+  },
+  "template": "lending_contract",
+  "track": [
+    {
+      "utxo_type": "lending_collateral_active",
+      "tag": 2,
+      "announce": [
+        { "name": "CURRENT_DEBT", "type": "u64" }
+      ],
+      "instance_updates": { "CURRENT_DEBT": "state.CURRENT_DEBT" }
+    }
+  ],
+  "windows": [
+    {
+      "tag": 1,
+      "utxo_type": "lending_collateral_liquidating",
+      "announce": [
+        { "name": "CLAIM_TIMESTAMP", "type": "u64" },
+        { "name": "CLAIM_PRICE", "type": "u64" },
+        { "name": "CURRENT_DEBT", "type": "u64" }
+      ],
+      "respond": {
+        "action": "CancelLiquidation",
+        "params": {
+          "CLAIM_TIMESTAMP": "state.CLAIM_TIMESTAMP",
+          "CLAIM_PRICE": "state.CLAIM_PRICE"
+        },
+        "instance_updates": { "CURRENT_DEBT": "state.CURRENT_DEBT" }
+      },
+      "oracle": {
+        "codec": "simplicity-oracle-v1",
+        "feed": "BTC/USD:2",
+        "prefix": "",
+        "root_key": "instance.ROOT_KEY",
+        "newer_than": "state.CLAIM_TIMESTAMP",
+        "max_future_seconds": "instance.MAX_FUTURE_SECONDS"
+      },
+      "deadline_blocks": "instance.WINDOW_BLOCKS",
+      "fee_output": { "script_hash": "instance.WATCHTOWER_SCRIPT_HASH" },
+      "plugin": null,
+      "plugin_may_veto": false
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+target
+.git
+.jj
+.devcontainer
+**/.env
+**/*.l402
