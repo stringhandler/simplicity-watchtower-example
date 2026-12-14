@@ -916,7 +916,7 @@ impl Engine {
         raws.push(raw);
         // Newest first, both in step.
         let mut both: Vec<(Attestation, RawAttestation)> = cache.drain(..).zip(raws.drain(..)).collect();
-        both.sort_by(|a, b| b.0.time.cmp(&a.0.time));
+        both.sort_by_key(|a| std::cmp::Reverse(a.0.time));
         both.truncate(self.cfg.attestations_per_feed);
         for (s, r) in both {
             cache.push(s);

@@ -155,6 +155,12 @@ fn wait_confirmed(esplora: &str, txid: &str) {
     }
 }
 
+/// The transaction spending output 0 of `txid`, once Esplora has seen one.
+fn spender(esplora: &str, txid: &str) -> Option<String> {
+    let spend: serde_json::Value = ureq::get(&format!("{esplora}/tx/{txid}/outspend/0")).call().ok()?.into_json().ok()?;
+    spend["txid"].as_str().map(String::from)
+}
+
 /// The daemon, stopped when the test ends however it ends.
 struct Daemon(Child);
 
@@ -327,8 +333,14 @@ fee_address = "{fee_address}"
             eprintln!("{rule}: {message}");
         }
         seen = all.len();
-        if all.iter().any(|(rule, _)| rule == "response-broadcast") {
-            break;
+        // The watchtower's own word isn't enough, and neither is any cancel: the fee address
+        // is shared between runs, so a new store also finds earlier runs' claims. The cancel
+        // must be the transaction the chain says spent this run's claim.
+        if let Some(cancel) = spender(&esplora, &claim) {
+            if all.iter().any(|(rule, message)| rule == "response-broadcast" && message.contains(&cancel)) {
+                eprintln!("\ncancel {cancel} spent the claim");
+                break;
+            }
         }
         // Each of these means the cancel isn't coming.
         for fatal in ["claim-upheld", "announce-mismatch", "watch-ended"] {
@@ -337,5 +349,5 @@ fee_address = "{fee_address}"
         assert!(Instant::now() < deadline, "no cancel after {CANCEL_WITHIN:?}: see {}", run.display());
         std::thread::sleep(Duration::from_secs(5));
     }
-    eprintln!("\nthe cancel is in the mempool. This run's files: {}", run.display());
+    eprintln!("This run's files: {}", run.display());
 }
