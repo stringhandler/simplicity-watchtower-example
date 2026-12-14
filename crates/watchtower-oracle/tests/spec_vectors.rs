@@ -1,5 +1,5 @@
 //! The oracle attestation format v1 and its key certificates, against the specifications'
-//! own test vectors, and an attestation Mycelia Signal's new feed served.
+//! own test vectors, and an attestation from Mycelia Signal's test signer.
 
 use watchtower_oracle::attestation::parse_key;
 use watchtower_oracle::witness::attestation_params;
@@ -34,8 +34,10 @@ fn the_attestation_vectors_verify() {
     assert!(!two.is_public(), "tied to a UTXO by its nonce");
 }
 
+/// A format vector only: the fixture's key is a test key, whose private key is derived
+/// from a fixed phrase in the test signer's source. Mycelia's production key is another.
 #[test]
-fn mycelias_new_feed_is_this_format() {
+fn mycelias_test_signer_is_this_format() {
     let a = Attestation::verify(&raw("mycelia_btcusd_2.json")).unwrap();
     assert_eq!((a.feed.as_str(), a.value, a.time), (FEED, 6_907_579, 1_794_554_294));
     assert!(a.is_public());

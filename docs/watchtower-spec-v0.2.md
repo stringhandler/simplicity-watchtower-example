@@ -45,7 +45,7 @@ A **claim** moves a contract UTXO into a pending state. Anyone may **challenge**
 
 In scope: the three standards; the engine; the reference daemon; plugins; price_floor on Liquid testnet.
 
-Out of scope for v0.2: M-of-N oracles, bonds and challenger rewards, watching a contract that wasn't registered and doesn't name the watchtower (an open watch, section 7.2, does watch unregistered contracts that pay its fee address and announce their terms), the binary attestation format (reserved as a second codec, section 3.4), confidential fee outputs, mainnet.
+Out of scope for v0.2: M-of-N oracles, bonds and challenger rewards, watching a contract that wasn't registered and doesn't name the watchtower (an open watch, section 7.2, does watch unregistered contracts that pay its fee address and announce their terms), the binary attestation format (reserved as a second codec, section 3.4), confidential fee outputs, mainnet. v0.2 runs on Liquid testnet only.
 
 ---
 
@@ -114,7 +114,11 @@ A source serves JSON: one attestation, an array, or `{"attestations": [...]}`, e
 
 ### 3.5 Providers: Mycelia Signal
 
-Mycelia Signal's new feed serves `BTC/USD:2` attestations in this format: one it served, under key `fea24e2d…708e`, verifies, and is saved in `crates/watchtower-oracle/tests/fixtures/mycelia_btcusd_2.json`. Its endpoint isn't published yet. A paid feed's credential, such as an L402 token (`Authorization: L402 <macaroon>:<preimage>`), goes in the provider's `authorization_file` or `authorization_env` (section 10), never in the config itself, and 401 and 402 are reported as a refused or missing credential. Mycelia doesn't issue certificates: whoever holds a contract's root key certifies Mycelia's key, as the test oracle page does for a subject key set under its *Keys and settings*.
+Mycelia Signal serves `BTC/USD:2` attestations in this format at `https://api.myceliasignal.com/v1/attestation/btc/usd`. Its production v1 key is `a19642375ea138ad1996a79b8f7277ca0e253b73e1c114246adab7d3339a8f47` (BIP-340), published at `https://api.myceliasignal.com/v1/key`.
+
+The attestation saved in `crates/watchtower-oracle/tests/fixtures/mycelia_btcusd_2.json` is a format vector only. Its key, `fea24e2d…708e`, is a test key: its private key is derived from a fixed phrase in Mycelia's test signer's source, so treat it as public. Never certify it.
+
+A paid feed's credential, such as an L402 token (`Authorization: L402 <macaroon>:<preimage>`), goes in the provider's `authorization_file` or `authorization_env` (section 10), never in the config itself, and 401 and 402 are reported as a refused or missing credential. Mycelia doesn't issue certificates: whoever holds a contract's root key certifies Mycelia's key, as the test oracle page does for a subject key set under its *Keys and settings*.
 
 ---
 
@@ -412,6 +416,8 @@ pub struct WatchRequest {
 ```
 
 With an empty `instance` the watch is **open** (`Phase::Discovering`). It needs a `fee_script`, and an extension with instance announcements. It follows no contract itself; its instance is only `fee_output.script_hash`'s field, set to `sha256(fee_script)`. When a transaction pays its fee script and carries a window announcement, the open watch reads the instance announcements naming the same output, adds its own field, and derives the window type's program leaf from the result. It then registers a watch `<open id>/<first 6 bytes of the leaf, hex>` with that instance, no `utxo`, the same `fee_script`, and `discovered_by` set, and wakes it with the transaction as a fee payment would (section 7.3). If that opens a window, it raises `watch-discovered`; if not, the announced terms don't derive the claimed output, and it drops the new watch and raises `announce-mismatch`. A discovered watch shares its fee address with every contract the open watch found, so it isn't woken by fee payments; the open watch, which sees each transaction after the other watches, routes a payment to the contract it names. A contract discovered before, whose watch has ended, gets a new watch. Unwatching an open watch unwatches what it discovered.
+
+A discovered watch's instance holds only the announced fields and the open watch's own. A field that isn't announced stays unset, such as the address behind a script hash: an announcement carries the hash, not the address. A window's response action therefore MUST NOT read an unannounced field. price_floor's Cancel reads neither `BENEFICIARY_ADDRESS` nor `WATCHTOWER_ADDRESS`; only Payout and Claim do.
 
 On `watch` with an instance, the engine:
 
@@ -859,7 +865,7 @@ The extension in section 6.1, pinned to the manifest's SHA-256.
 | Announcement codec | Round trip, any push opcode, wrong magic or version, layout limits. `watchtower-announce`'s unit tests, 5. |
 | Covenant reference | Section 4.3 and 5.1 cases through the wallet library's dry run. `crates/watchtower-announce/tests/covenant.rs`, 5 tests. |
 | Routing | Program leaves read from real witnesses. `crates/watchtower-announce/tests/routing.rs`, 2 tests, against lending_v4 testnet transactions kept as fixtures. |
-| Oracle codec | The oracle attestation format's and the key certificates' test vectors: both attestation vectors and certificates C1 to C3 verify, with their digests; chains of one (C1) and two (C2 then C3) accept vector 1, and the vectors' failures fail (C1 as a link, C2 as the last certificate, a time after `valid_until`); a changed field is refused; a non-zero nonce isn't a witness; Mycelia's new feed verifies; a certificate file may hold a whole chain. `crates/watchtower-oracle/tests/spec_vectors.rs`, 7 tests. |
+| Oracle codec | The oracle attestation format's and the key certificates' test vectors: both attestation vectors and certificates C1 to C3 verify, with their digests; chains of one (C1) and two (C2 then C3) accept vector 1, and the vectors' failures fail (C1 as a link, C2 as the last certificate, a time after `valid_until`); a changed field is refused; a non-zero nonce isn't a witness; an attestation from Mycelia's test signer verifies; a certificate file may hold a whole chain. `crates/watchtower-oracle/tests/spec_vectors.rs`, 7 tests. |
 | Extension | The schema and the parser agree on a table of valid and invalid extensions. `crates/watchtower-core/tests/schema.rs`, 2 tests. |
 | Engine | `crates/watchtower-core/tests/engine.rs`, 19 tests, with a mock deriver and builder and real signatures: a stale claim cancelled with the claim's fee input, confirmed back to active; an honest claim's verdict kept, never answered with an older attestation, then a newer one acted on; uncertified, stale, too-new and forged attestations refused; held for parent and lock time, then sent without a rebuild; a build error retried, not read as a verdict; a refused broadcast retried as the same transaction; a partial repayment's announced debt tracked into the next claim and cancel; a false announcement ignored; a conflicting transaction undoing an unconfirmed claim; a reorg and replay; deadline escalation; registration checks; locating by address; a claim's fee payment waking a watch that is unlocated or lost the contract; snapshot and restore, and a `Sent` response sent again; change sets merging between takes; extension validation; lending_v5's own extension, when `LENDING_V5_DIR` is set. |
 | price_floor | `crates/watchtower-txmanifest/tests/price_floor.rs`, 13 tests, on the real covenant through the wallet library: both states share one program; a claim below the floor passes and a bad one is refused; a newer price at or above the floor cancels; the payout waits for the window; every path fits its budget; a delegated chain certifies the oracle; the manifest writes the announcements the extension reads; the engine cancels a stale claim; an open watch discovers a vault from its claim, tells two vaults apart, ignores false terms, and needs a fee address. |

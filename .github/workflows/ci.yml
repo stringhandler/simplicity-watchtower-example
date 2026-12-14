@@ -1,0 +1,48 @@
+name: CI
+
+# Test and lint on every push to main and every pull request.
+#
+# Both jobs run with `--locked`: the lock file pins the wallet library and SimplicityHL to
+# exact commits, and a build that quietly updated them would no longer test what the
+# Docker image builds. Those git dependencies dominate build time, hence the cache.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push to a pull request makes the run in flight obsolete.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # No network: the lending_v5 tests skip without LENDING_V5_DIR, the Postgres store
+      # test without WATCHTOWER_TEST_POSTGRES, and the testnet end-to-end test
+      # (scripts/e2e-testnet.sh) is ignored, because it needs a funded wallet and blocks.
+      - name: Test
+        run: cargo test --workspace --locked
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      # `--all-targets` so the tests are linted too.
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings

@@ -3827,7 +3827,7 @@ checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 [[package]]
 name = "tx-manifest-lib"
 version = "0.3.0"
-source = "git+https://github.com/stringhandler/txmanifest-wallet?rev=467fb4e841b432700ff5df6fe8c26847b47e4ded#467fb4e841b432700ff5df6fe8c26847b47e4ded"
+source = "git+https://github.com/stringhandler/txmanifest-wallet?rev=272f4e5403e1062d08e10f924d941b98c859b6d5#272f4e5403e1062d08e10f924d941b98c859b6d5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3852,7 +3852,7 @@ dependencies = [
 [[package]]
 name = "txmanifest-core"
 version = "0.3.0"
-source = "git+https://github.com/stringhandler/txmanifest-wallet?rev=467fb4e841b432700ff5df6fe8c26847b47e4ded#467fb4e841b432700ff5df6fe8c26847b47e4ded"
+source = "git+https://github.com/stringhandler/txmanifest-wallet?rev=272f4e5403e1062d08e10f924d941b98c859b6d5#272f4e5403e1062d08e10f924d941b98c859b6d5"
 dependencies = [
  "anyhow",
  "evalexpr",
@@ -4162,6 +4162,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+ "tx-manifest-lib",
  "ureq",
  "watchtower-announce",
  "watchtower-core",

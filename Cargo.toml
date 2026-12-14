@@ -13,7 +13,7 @@ watchtower-core = { path = "crates/watchtower-core" }
 watchtower-store = { path = "crates/watchtower-store" }
 # The wallet library, with the watcher APIs: `UtxoDeriver` and typed dry-run verdicts.
 # Pinned to a commit of txmanifest-wallet's main until a release carries them.
-tx-manifest-lib = { git = "https://github.com/stringhandler/txmanifest-wallet", rev = "467fb4e841b432700ff5df6fe8c26847b47e4ded" }
+tx-manifest-lib = { git = "https://github.com/stringhandler/txmanifest-wallet", rev = "272f4e5403e1062d08e10f924d941b98c859b6d5" }
 watchtower-txmanifest = { path = "crates/watchtower-txmanifest" }
 # The version lwk_wollet 0.9 uses, so `elements` types are shared with the wallet library.
 elements = "0.25"

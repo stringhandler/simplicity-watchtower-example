@@ -27,3 +27,5 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 [dev-dependencies]
 tempfile = "3"
 watchtower-announce.workspace = true
+# For the testnet end-to-end test, which locks and claims a vault as the wallet does.
+tx-manifest-lib.workspace = true

@@ -101,6 +101,16 @@ The tests use no network. Two read lending_v5's own manifest and extension, whic
 this repository, and skip unless `LENDING_V5_DIR` names its directory.
 `scripts/fetch-fixtures.sh` refreshes the testnet transactions the routing tests use.
 
+One test does use the network, and is ignored unless asked for. `scripts/e2e-testnet.sh` runs
+price_floor end to end on Liquid testnet: it locks a vault, claims it with a stale price, and
+waits for the daemon, started with no terminal and only an open watch, to broadcast its
+cancel. The first run creates a wallet under `target/e2e-testnet/` and stops with the
+address to fund from the [faucet](https://liquidtestnet.com/faucet). A run takes a few
+minutes of testnet blocks and about 6,500 sat.
+
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs the offline tests and
+clippy on every push to `main` and every pull request.
+
 [`.devcontainer/`](.devcontainer) is a development container with the Rust toolchain, jj,
 and `tx-manifest-wallet` (also as `txw`), installed when the container is created. It is set
 up to run [examples/price_floor](examples/price_floor) on Liquid testnet.
